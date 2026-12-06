@@ -533,6 +533,8 @@ export class Controller {
           markPlayer(now.session?.playerTitle ?? playerId));
         this.engine.gone(playerId);
       }
+    } catch (error) {
+      this.options.log.error('Could not check whether %s still plays: %s', markPlayer(playerId), describe(error));
     } finally {
       this.confirming.delete(playerId);
     }

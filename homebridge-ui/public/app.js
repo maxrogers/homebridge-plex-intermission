@@ -489,7 +489,7 @@ async function relocateServers() {
 }
 
 function reportBody() {
-  const env = homebridge.serverEnv?.env ?? {};
+  const { env = {} } = homebridge.serverEnv ?? {};
   return {
     ...webhookBody(),
     homebridgeVersion: `${env.packageVersion ?? '?'}${env.runningInDocker ? ', Docker' : ''}`,
@@ -1403,7 +1403,7 @@ function footer() {
     return '';
   }
   const link = (href, icon, text) => (href ? `<a href="${escape(href)}" target="_blank" rel="noopener">${FOOTER_ICONS[icon]}<span>${text}</span></a>` : '');
-  const env = homebridge.serverEnv?.env ?? {};
+  const { env = {} } = homebridge.serverEnv ?? {};
   const bugUrl = a.issues ? `${a.issues}/new?${new URLSearchParams({
     template: 'bug_report.yml',
     version: a.version,

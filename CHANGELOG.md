@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.4] - 2026-12-05
+
+### Fixed
+
+- A failure while checking a player after a stray stop is now caught and logged.
+
+### Changed
+
+- The README covers commands, intros, trailers and extras, force-quit detection and how sensors keep their state
+  through a restart.
+- The settings page reads the Homebridge environment without the `.env` property path, which Homebridge's plugin
+  checks flag for manual review.
+
 ## [1.1.3] - 2026-12-05
 
 ### Fixed
@@ -167,7 +180,8 @@ First public release.
   Home app.
 - Lost connections to Plex are retried with their reasons logged, with a warning if Plex stays unreachable.
 
-[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.4...HEAD
+[1.1.4]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.0...v1.1.1
