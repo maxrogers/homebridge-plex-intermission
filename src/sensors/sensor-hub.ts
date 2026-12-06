@@ -6,9 +6,15 @@ import { player as markPlayer, title as markTitle } from '../diagnostics.js';
 import type { Logger } from '../engine/types.js';
 import type { SensorAccessory } from './sensor-accessory.js';
 
-/** Runs a sensor's commands for a change, with what was playing. */
+/**
+ * Runs a sensor's commands for a change, with what was playing. A sensor's changes run in order:
+ * the commands for "off" start only once those for the "on" before it have finished, so a quick
+ * play and stop can never leave a projector on. Commands for one change run side by side.
+ */
 export class CommandHooks {
   private readonly byId: Map<string, NamedCommand>;
+  /** The latest run per sensor, which the next change for that sensor waits for. */
+  private readonly queues = new Map<string, Promise<unknown>>();
 
   constructor(
     commands: readonly NamedCommand[],
@@ -18,25 +24,31 @@ export class CommandHooks {
   }
 
   run(sensor: SensorConfig, change: 'on' | 'off' | 'press', context?: ChangeContext): void {
-    if (this.byId.size === 0) {
+    const commands = sensor.run[change].flatMap((id) => this.byId.get(id) ?? []);
+    if (commands.length === 0) {
       return;
     }
     const session = context?.session;
-    for (const id of sensor.run[change]) {
-      const command = this.byId.get(id);
-      if (command) {
-        void this.runner.run(command, {
-          sensor: sensor.name,
-          state: change === 'press' ? 'pressed' : change,
-          event: context?.event,
-          title: session?.media.title,
-          type: session?.media.type,
-          library: session?.media.librarySectionTitle,
-          player: session?.playerTitle ?? session?.playerId,
-          user: session?.user,
-        });
+    const values = {
+      sensor: sensor.name,
+      state: change === 'press' ? 'pressed' : change,
+      event: context?.event,
+      title: session?.media.title,
+      type: session?.media.type,
+      library: session?.media.librarySectionTitle,
+      player: session?.playerTitle ?? session?.playerId,
+      user: session?.user,
+    };
+    // The runner never rejects (failures are logged), so one failing command never stalls the queue.
+    const next = (this.queues.get(sensor.id) ?? Promise.resolve())
+      .then(() => Promise.all(commands.map((command) => this.runner.run(command, values))))
+      .catch(() => undefined);
+    this.queues.set(sensor.id, next);
+    void next.then(() => {
+      if (this.queues.get(sensor.id) === next) {
+        this.queues.delete(sensor.id);
       }
-    }
+    });
   }
 }
 

@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.5] - 2026-12-05
+
+### Fixed
+
+- A sensor's commands could finish out of order: after a quick play and stop, the "off" command could run before the
+  "on" command had finished, leaving a projector or similar device on. Each sensor's commands now run in the order of
+  its changes. Commands for different sensors still run side by side.
+
 ## [1.1.4] - 2026-12-05
 
 ### Fixed
@@ -180,7 +188,8 @@ First public release.
   Home app.
 - Lost connections to Plex are retried with their reasons logged, with a warning if Plex stays unreachable.
 
-[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.5...HEAD
+[1.1.5]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.1...v1.1.2
