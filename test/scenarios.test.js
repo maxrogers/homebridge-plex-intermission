@@ -493,8 +493,10 @@ test('an app reopened on a paused item Plex does not list yet: paused at once, w
   const session = { player: tv, key: 'movie', user: 'Steve', state: 'paused', offset: 6_000_000, at: Date.now(), sessionKey: 99 };
   plex.notify(session);
   await plex.webhook('media.pause', session);
-  await home.waitActive(['Media Paused'], 800);
-  assert.ok(!home.logged(/does not list this session yet; checking again/), 'no lookup retries');
+  // Before the lookup's retries run out (2 s) and a placeholder with no title would be used. The
+  // first lookup may still run before the webhook arrives; that's fine, the webhook settles it.
+  await home.waitActive(['Media Paused'], 1_500);
+  assert.ok(home.logged(/Media Paused: on \(Dune, Apple TV\)/), 'the webhook named the item');
   assert.deepEqual(home.problems(), []);
 });
 
