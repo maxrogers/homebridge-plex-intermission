@@ -461,6 +461,43 @@ test('an app that is force-quit never reports a stop: noticed from Plex\'s sessi
   assert.deepEqual(home.problems(), []);
 });
 
+test('a stop for an item that never reported playing: settled from Plex\'s session list at once', async (t) => {
+  const { plex, plexTv, server } = await startPlex(t);
+  const port = await freePort();
+  plex.webhookUrl = `http://127.0.0.1:${port}/secret0123456789`;
+  const home = await startHome(t, { plexTv, config: { servers: [server], webhook: { port }, sensors: everyState() }, goneCheckMs: 600_000, strayStopMinMs: 200 });
+  await home.waitLog(/Listening for Plex webhooks/);
+  await home.waitActive(['Nothing Playing']);
+  await plex.play(tv, 'movie');
+  await home.waitActive(['Media Playing']);
+  await sleep(400);
+  // Still listed with the movie: a stop for some other item changes nothing.
+  await plex.webhook('media.stop', { player: tv, key: 'episode', user: 'Steve', state: 'stopped', offset: 0, at: Date.now() });
+  await sleep(400);
+  assert.deepEqual(home.active(), ['Media Playing']);
+  // The app moved to the episode without a play report, then stopped: the movie is over too.
+  plex.vanish(tv);
+  await plex.webhook('media.stop', { player: tv, key: 'episode', user: 'Steve', state: 'stopped', offset: 0, at: Date.now() });
+  await home.waitActive(['Nothing Playing'], 2_000);
+  assert.ok(home.logged(/after a stop for another item/));
+  assert.deepEqual(home.problems(), []);
+});
+
+test('an app reopened on a paused item Plex does not list yet: paused at once, with its title', async (t) => {
+  const { plex, plexTv, server } = await startPlex(t);
+  const port = await freePort();
+  plex.webhookUrl = `http://127.0.0.1:${port}/secret0123456789`;
+  const home = await startHome(t, { plexTv, config: { servers: [server], webhook: { port }, timing: { pauseDebounce: 0 }, sensors: everyState() } });
+  await home.waitLog(/Listening for Plex webhooks/);
+  await home.waitActive(['Nothing Playing']);
+  const session = { player: tv, key: 'movie', user: 'Steve', state: 'paused', offset: 6_000_000, at: Date.now(), sessionKey: 99 };
+  plex.notify(session);
+  await plex.webhook('media.pause', session);
+  await home.waitActive(['Media Paused'], 800);
+  assert.ok(!home.logged(/does not list this session yet; checking again/), 'no lookup retries');
+  assert.deepEqual(home.problems(), []);
+});
+
 test('two people watching: sensors follow whoever is still playing', async (t) => {
   const { plex, plexTv, server } = await startPlex(t);
   const home = await startHome(t, { plexTv, config: { servers: [server], sensors: everyState() } });

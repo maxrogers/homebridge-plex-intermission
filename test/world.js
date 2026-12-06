@@ -325,7 +325,7 @@ let storagePathSet = false;
  * Starts the platform as Homebridge would. `previous` is a home from an earlier run, whose cached
  * accessories are handed back first, as after a restart.
  */
-export async function startHome(t, { config, plexTv, signedIn = true, serverTokens, previous, stream = {}, players, goneCheckMs }) {
+export async function startHome(t, { config, plexTv, signedIn = true, serverTokens, previous, stream = {}, players, goneCheckMs, strayStopMinMs }) {
   // Homebridge's storage path can be set once per process, so every home shares it and starts clean.
   root ??= await mkdtemp(join(tmpdir(), 'intermission-world-'));
   const storage = root;
@@ -359,6 +359,7 @@ export async function startHome(t, { config, plexTv, signedIn = true, serverToke
 
   class TestPlatform extends IntermissionPlatform {
     goneCheckMs = goneCheckMs;
+    strayStopMinMs = strayStopMinMs;
 
     createPlexTv(clientIdentifier) {
       return new PlexTv({ clientIdentifier, baseUrl: plexTv?.url ?? 'http://127.0.0.1:9', timeoutMs: 1_500 });

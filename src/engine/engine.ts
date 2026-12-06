@@ -29,6 +29,13 @@ export interface EngineDependencies {
    * "Other Videos" libraries, whose items are movies to Plex but have no credits.
    */
   hasCredits?(media: SessionInfo['media']): boolean | Promise<boolean>;
+  /**
+   * Called when a player that is busy with one item reports a stop for an item it was never seen
+   * playing. The player has moved on without saying so; the caller checks Plex's session list.
+   */
+  strayStop?(playerId: string): void;
+  /** Overrides STRAY_STOP_MIN_MS, for tests. */
+  strayStopMinMs?: number;
 }
 
 interface PlayerRecord {
@@ -44,6 +51,12 @@ interface PlayerRecord {
   activity: PlayerActivity;
   positionMs: number;
   observedAt: number;
+  /** The position in the latest report, as reported. */
+  reportedMs?: number;
+  /** When the current item was first seen. */
+  startedAt: number;
+  /** The item before the current one, so a late stop for it is told apart from a stray one. */
+  previousRatingKey?: string;
   /** False until Plex has reported a position for the current item. */
   positionKnown: boolean;
   /** Where the credits are: empty when there are none, undefined until markers are known. */
@@ -72,6 +85,12 @@ interface PlayerRecord {
 }
 
 const ACTIVE = new Set<PlaybackState>(['playing', 'buffering']);
+
+/** A report this close to the previous one is the same position: the player is stuck, not seeking. */
+const STALL_TOLERANCE_MS = 1_000;
+
+/** A stray stop is only acted on once the current item has been playing this long (see strayStop). */
+const STRAY_STOP_MIN_MS = 10_000;
 
 /** Allowance for timers firing a millisecond early or late. */
 const TIMER_TOLERANCE_MS = 1;
@@ -139,6 +158,8 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
       const playing = this.players.get(notification.clientIdentifier);
       if (playing && playing.ratingKey === notification.ratingKey) {
         this.stop(playing);
+      } else if (playing) {
+        this.checkStrayStop(playing, notification.ratingKey);
       }
       return;
     }
@@ -179,11 +200,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
           this.observe(player, webhook.viewOffset, fresh);
         }
         this.setRaw(player, 'playing');
-        if (!player.ready) {
-          this.resolve(player, session);
-        } else if (player.provisional && player.ratingKey === session.media.ratingKey) {
-          this.adopt(player, session);
-        }
+        this.useWebhookSession(player, session);
         break;
       }
       case 'media.pause':
@@ -192,14 +209,51 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
             this.observe(player, webhook.viewOffset, false);
           }
           this.setRaw(player, 'paused');
+          // An app reopened on a paused item: Plex often leaves it out of the session list, and
+          // the webhook already names the player and item.
+          this.useWebhookSession(player, session);
         }
         break;
       case 'media.stop':
         if (player.ratingKey === session.media.ratingKey) {
           this.stop(player);
+        } else {
+          this.checkStrayStop(player, session.media.ratingKey);
         }
         break;
     }
+  }
+
+  /** Uses the player and item a webhook named, instead of waiting for (or keeping) a placeholder. */
+  private useWebhookSession(player: PlayerRecord, session: SessionInfo): void {
+    if (player.ratingKey !== session.media.ratingKey) {
+      return;
+    }
+    if (!player.ready) {
+      if (player.resolveTimer !== undefined) {
+        this.deps.clock.clearTimeout(player.resolveTimer);
+        player.resolveTimer = undefined;
+      }
+      this.resolve(player, session);
+    } else if (player.provisional) {
+      this.adopt(player, session);
+    }
+  }
+
+  /**
+   * A stop for an item this player was never seen playing, while it is busy with another. The
+   * play of that item went unreported, so the tracked item has most likely ended too. A late stop
+   * for the previous item is normal after autoplay and changes nothing.
+   */
+  private checkStrayStop(player: PlayerRecord, ratingKey: string): void {
+    if (player.activity === 'idle' || ratingKey === player.previousRatingKey || ratingKey === player.stoppedRatingKey) {
+      return;
+    }
+    if (this.deps.clock.now() - player.startedAt < (this.deps.strayStopMinMs ?? STRAY_STOP_MIN_MS)) {
+      return;
+    }
+    this.deps.log.debug('%s: stop reported for another item (%s); checking whether it still plays', label(player), ratingKey);
+    this.deps.strayStop?.(player.id);
   }
 
   snapshot(playerId: string): PlayerSnapshot {
@@ -252,6 +306,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
         activity: 'idle',
         positionMs: 0,
         observedAt: this.deps.clock.now(),
+        startedAt: this.deps.clock.now(),
         positionKnown: false,
         credits: undefined,
         jumpedBack: false,
@@ -279,6 +334,11 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
   private resetSession(player: PlayerRecord, ratingKey?: string, sessionKey?: string): void {
     this.clearTimers(player);
     player.generation += 1;
+    if (player.ratingKey !== undefined && player.ratingKey !== ratingKey) {
+      player.previousRatingKey = player.ratingKey;
+    }
+    player.startedAt = this.deps.clock.now();
+    player.reportedMs = undefined;
     player.ratingKey = ratingKey;
     player.sessionKey = sessionKey;
     player.session = undefined;
@@ -477,11 +537,16 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     const now = this.deps.clock.now();
     const expected = this.position(player, now);
     const wasKnown = player.positionKnown;
+    // Reported again at the same spot while it should have moved on: the player is stuck (an end
+    // screen, a stalled stream), not seeking back. The position still follows the report.
+    const stalled = wasKnown && player.reportedMs !== undefined && positionMs < expected
+      && Math.abs(positionMs - player.reportedMs) <= STALL_TOLERANCE_MS;
     player.positionMs = positionMs;
+    player.reportedMs = positionMs;
     player.observedAt = now;
     player.positionKnown = true;
     const tracked = wasKnown && !fresh && player.ready && !player.ignored && player.activity !== 'idle';
-    const jumped = tracked && Math.abs(positionMs - expected) > this.settings.seekThresholdMs;
+    const jumped = tracked && !stalled && Math.abs(positionMs - expected) > this.settings.seekThresholdMs;
     player.jumpedBack = jumped && positionMs < expected;
     if (jumped) {
       this.emitEvent(player, 'seek');

@@ -5,6 +5,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-05
+
+### Fixed
+
+- Opening an app on a paused item showed as paused with no title, about 3.5 seconds late: Plex often leaves such a
+  session out of its session list, so it was retried twice and then filled in with a blank item, which also meant no
+  credits for it. The pause webhook already names the player and item, and is now used at once.
+- A player that moved to another item without reporting it, then stopped, stayed "playing" until two session checks
+  had missed it (up to 4 minutes). A stop for an item the player was never seen playing now checks Plex's session list
+  at once. A late stop for the previous item, normal after autoplay, still changes nothing.
+- A player stuck at one position while Plex says it plays (an end screen, a stalled stream) counted a seek every
+  10 seconds. That pressed any *Seek* button each time and filled the log. Repeated reports of the same position are
+  no longer seeks.
+
 ## [1.1.2] - 2026-11-15
 
 ### Fixed
@@ -153,7 +167,8 @@ First public release.
   Home app.
 - Lost connections to Plex are retried with their reasons logged, with a warning if Plex stays unreachable.
 
-[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.3...HEAD
+[1.1.3]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.0.1...v1.1.0

@@ -445,3 +445,68 @@ test('any other start counts the moment Plex reports it, even while the markers 
   await settle();
   assert.deepEqual(resumed.events, [['play', 0, 3_600_000]], 'nor when resuming halfway');
 });
+
+test('an app reopened on a paused item uses the pause webhook instead of a placeholder', async () => {
+  const lookups = [];
+  const { engine, clock, events } = createEngine({ resolveSession: async (...args) => { lookups.push(args); return undefined; } });
+  const seen = [];
+  engine.on('event', (event) => seen.push([event.type, event.session.media.title]));
+  notify(engine, 'paused', 6_657_000);
+  await clock.advance(1);
+  engine.handleWebhook({ event: 'media.pause', owner: true, session: session(), viewOffset: 6_657_000 });
+  await clock.advance(5_000);
+  assert.deepEqual(seen, [['pause', 'Movie']]);
+  assert.equal(engine.snapshot(PLAYER).session.playerTitle, 'Apple TV');
+  assert.equal(lookups.length, 1, 'no retries once the webhook named the session');
+  assert.ok(events[0][1] <= 1_501, `paused after the debounce at most, not after the retries (${events[0][1]} ms)`);
+});
+
+test('a placeholder session is replaced by a pause webhook for the same item', async () => {
+  const { engine, clock } = createEngine({ resolveSession: async () => undefined });
+  notify(engine, 'paused', 60_000);
+  await settle();
+  await clock.advance(4_000);
+  assert.equal(engine.snapshot(PLAYER).session.media.title, '', 'placeholder after the retries');
+  engine.handleWebhook({ event: 'media.pause', owner: true, session: session(), viewOffset: 60_000 });
+  await settle();
+  assert.equal(engine.snapshot(PLAYER).session.media.title, 'Movie');
+  assert.equal(engine.snapshot(PLAYER).activity, 'paused');
+});
+
+test('a player stuck at one position (an end screen) is not seeking', async () => {
+  const { engine, clock, events } = createEngine({ markers: [credits(6_326_000)] });
+  notify(engine, 'playing', 6_658_000);
+  await settle();
+  await clock.advance(2_500);
+  for (let i = 0; i < 30; i += 1) {
+    await clock.advance(10_000);
+    notify(engine, 'playing', 6_657_000);
+  }
+  assert.deepEqual(types(events), ['play', 'credits.start']);
+  // A real jump back is still a seek.
+  await clock.advance(10_000);
+  notify(engine, 'playing', 1_000_000);
+  assert.deepEqual(types(events), ['play', 'credits.start', 'seek', 'credits.cancel']);
+});
+
+test('a stop for an item the player was never seen playing asks for a check; a late stop for the previous item does not', async () => {
+  const stray = [];
+  const { engine, clock, events } = createEngine();
+  engine.deps.strayStop = (id) => stray.push(id);
+  engine.handleWebhook({ event: 'media.play', owner: true, session: session() });
+  await settle();
+  await clock.advance(3_000);
+  engine.handleWebhook({ event: 'media.stop', owner: true, session: session({ media: { ratingKey: '9', title: 'Other', type: 'episode' } }) });
+  assert.deepEqual(stray, [], 'not in the first seconds of an item');
+  await clock.advance(30_000);
+  engine.handleWebhook({ event: 'media.stop', owner: true, session: session({ media: { ratingKey: '9', title: 'Other', type: 'episode' } }) });
+  assert.deepEqual(stray, [PLAYER]);
+  assert.deepEqual(types(events), ['play'], 'the stray stop itself ends nothing');
+
+  // Autoplay to item 2, then the late stop for item 1.
+  engine.handleWebhook({ event: 'media.play', owner: true, session: session({ media: { ratingKey: '2', title: 'Next', type: 'episode', durationMs: 1_800_000 } }) });
+  await settle();
+  await clock.advance(30_000);
+  notify(engine, 'stopped', 7_100_000, { ratingKey: '1' });
+  assert.deepEqual(stray, [PLAYER], 'the previous item');
+});

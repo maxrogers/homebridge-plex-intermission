@@ -71,6 +71,8 @@ export interface ControllerOptions {
   isVideoLibrary?(key: string): boolean;
   /** Overrides GONE_CHECK_MS, for tests. */
   goneCheckMs?: number;
+  /** Overrides the engine's STRAY_STOP_MIN_MS, for tests. */
+  strayStopMinMs?: number;
 }
 
 const WEBHOOK_ONLY = new Set<string>(WEBHOOK_EVENTS);
@@ -108,6 +110,8 @@ export class Controller {
   private goneTimer?: TimerHandle;
   /** Active players that were missing from Plex's session list at the last check. */
   private readonly missing = new Set<string>();
+  /** Players being checked after a stray stop (see confirmStopped). */
+  private readonly confirming = new Set<string>();
   private unauthorized = false;
   private stopped = true;
   /** Media details by rating key: a value once read, or null while reading or when Plex had none. */
@@ -129,6 +133,8 @@ export class Controller {
       resolveSession: (playerId, sessionKey) => this.call(() => options.plex.session(playerId, sessionKey), undefined),
       getMarkers: (ratingKey) => this.call(() => options.getMarkers(ratingKey), []),
       hasCredits: options.hasCredits,
+      strayStop: (playerId) => void this.confirmStopped(playerId),
+      strayStopMinMs: options.strayStopMinMs,
     }, options.config.engine);
 
     const devices = options.sensors.flatMap((s) => s.config.filters.devices ?? []);
@@ -499,6 +505,37 @@ export class Controller {
       }
     }
     this.watchGone();
+  }
+
+  /**
+   * A player reported a stop for an item it was never seen playing (its play went unreported) and
+   * may have stopped altogether without saying so. Plex's session list settles it now, instead of
+   * after two gone-checks. If Plex can't be read, the next gone-check counts it as missing once already.
+   */
+  private async confirmStopped(playerId: string): Promise<void> {
+    if (this.confirming.has(playerId) || this.stopped) {
+      return;
+    }
+    this.confirming.add(playerId);
+    const before = this.engine.snapshot(playerId).session?.media.ratingKey;
+    try {
+      const playing = await this.call(() => this.options.plex.playing(), undefined);
+      const now = this.engine.snapshot(playerId);
+      if (this.stopped || now.activity === 'idle' || now.session?.media.ratingKey !== before) {
+        return;
+      }
+      if (!playing) {
+        this.missing.add(playerId);
+      } else if (playing.some((entry) => entry.clientIdentifier === playerId)) {
+        this.missing.delete(playerId);
+      } else {
+        this.options.log.debug('%s is no longer in Plex\'s session list after a stop for another item; counting it as stopped.',
+          markPlayer(now.session?.playerTitle ?? playerId));
+        this.engine.gone(playerId);
+      }
+    } finally {
+      this.confirming.delete(playerId);
+    }
   }
 
   private scheduleResync(): void {

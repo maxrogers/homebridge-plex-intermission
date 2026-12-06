@@ -164,6 +164,7 @@ export class IntermissionPlatform implements DynamicPlatformPlugin {
         sensors: hubs.map((hub) => hub.output(index)),
         players,
         goneCheckMs: this.goneCheckMs,
+        strayStopMinMs: this.strayStopMinMs,
       });
       // Still unreachable after a while: look for the server at a new address and move to it.
       stream.on('down', () => {
@@ -195,6 +196,9 @@ export class IntermissionPlatform implements DynamicPlatformPlugin {
 
   /** Overridable in tests; see GONE_CHECK_MS in controller.ts. */
   protected goneCheckMs?: number;
+
+  /** Overridable in tests; see STRAY_STOP_MIN_MS in engine.ts. */
+  protected strayStopMinMs?: number;
 
   /** Overridable in tests. */
   protected createPlexTv(clientIdentifier: string): PlexTv {
