@@ -111,28 +111,58 @@ test('a stop near the end waits for the hold, and autoplay of the next item canc
   assert.equal(engine.snapshot(PLAYER).activity, 'playing');
 });
 
-test('a stop near the end with no autoplay ends after the full hold', async () => {
-  const { engine, clock, events } = createEngine();
-  notify(engine, 'playing', 6_600_000); // in the final tenth
-  await settle();
-  await clock.advance(5_000);
-  notify(engine, 'stopped', 6_605_000);
-  await clock.advance(9_000);
-  assert.deepEqual(types(events), ['play']);
-  await clock.advance(1_000);
-  assert.deepEqual(events.at(-1), ['stop', 15_000, 6_605_000]);
+const EPISODE = { ratingKey: '1', title: 'Show: Pilot', type: 'episode', durationMs: 7_200_000 };
+
+test('an episode that stops near the end waits for the full hold, a movie for a short one', async () => {
+  for (const [media, hold] of [[EPISODE, 13_000], [undefined, 4_000]]) {
+    const { engine, clock, events } = createEngine({ sessions: media ? { 7: session({ media }) } : {} });
+    notify(engine, 'playing', 6_600_000); // in the final tenth
+    await settle();
+    await clock.advance(5_000);
+    notify(engine, 'stopped', 6_605_000);
+    await clock.advance(hold - 1);
+    assert.deepEqual(types(events), ['play']);
+    await clock.advance(1);
+    assert.deepEqual(events.at(-1), ['stop', 5_000 + hold, 6_605_000]);
+  }
 });
 
-test('a stop in the credits waits for the full hold', async () => {
+test('the next episode after a 12 s countdown is autoplay, not a stop', async () => {
+  // Plex for Apple TV starts the next episode 9.2 to 11.9 s after the last one stops.
+  const { engine, clock, events } = createEngine({ sessions: { 7: session({ media: EPISODE }), 8: session({ media: { ...EPISODE, ratingKey: '2' } }) }, markers: [credits(7_000_000)] });
+  notify(engine, 'playing', 6_990_000);
+  await settle();
+  await clock.advance(20_000);
+  notify(engine, 'stopped', 7_010_000);
+  await clock.advance(12_000);
+  notify(engine, 'playing', 0, { ratingKey: '2', sessionKey: '8' });
+  await settle();
+  assert.deepEqual(types(events), ['play', 'credits.start', 'play']);
+});
+
+test('a stop in the credits is a stop near the end', async () => {
   const { engine, clock, events } = createEngine({ markers: [credits(3_000_000)] });
   notify(engine, 'playing', 2_990_000);
   await settle();
   await clock.advance(20_000);
   notify(engine, 'stopped', 3_010_000);
-  await clock.advance(9_000);
+  await clock.advance(3_999);
   assert.deepEqual(types(events), ['play', 'credits.start']);
-  await clock.advance(1_000);
+  await clock.advance(1);
   assert.deepEqual(types(events), ['play', 'credits.start', 'stop']);
+});
+
+test('with credits markers, a stop well before the credits counts at once, however late in the item', async () => {
+  for (const [position, hold] of [[6_880_000, 250], [6_986_000, 4_000]]) {
+    const { engine, clock, events } = createEngine({ markers: [credits(7_000_000)] });
+    notify(engine, 'playing', position); // in the final tenth, before the credits
+    await settle();
+    notify(engine, 'stopped', position);
+    await clock.advance(hold - 1);
+    assert.deepEqual(types(events), ['play'], `${position}`);
+    await clock.advance(1);
+    assert.deepEqual(types(events), ['play', 'stop'], `${position}`);
+  }
 });
 
 test('a stop partway through counts after a quarter of a second', async () => {
@@ -160,8 +190,8 @@ test('a paused item stopped partway through counts after a quarter of a second',
   assert.deepEqual(types(events), ['play', 'pause', 'stop']);
 });
 
-test('without a known runtime a stop waits the full hold, except for Live TV', async () => {
-  for (const [media, expected] of [[{ ratingKey: '1', title: 'Trailer', type: 'clip' }, 10_000], [{ ratingKey: '1', title: 'News', type: 'episode', live: true }, 250]]) {
+test('without a known runtime a stop counts as near the end, except for Live TV', async () => {
+  for (const [media, expected] of [[{ ratingKey: '1', title: 'Trailer', type: 'clip' }, 4_000], [{ ratingKey: '1', title: 'News', type: 'episode', live: true }, 250]]) {
     const { engine, clock, events } = createEngine({ sessions: { 7: session({ media }) } });
     notify(engine, 'playing', 20_000);
     await settle();
@@ -509,4 +539,87 @@ test('a stop for an item the player was never seen playing asks for a check; a l
   await clock.advance(30_000);
   notify(engine, 'stopped', 7_100_000, { ratingKey: '1' });
   assert.deepEqual(stray, [PLAYER], 'the previous item');
+});
+
+test('resuming in the credits goes from paused straight to the credits, never through playing', async () => {
+  // An app reopened on an item paused in its credits: the credits have not started for the sensors yet.
+  const { engine, clock } = createEngine({ markers: END_CREDITS });
+  const seen = [];
+  engine.on('event', (event) => {
+    const { activity, inCredits } = engine.snapshot(PLAYER);
+    seen.push([event.type, activity, inCredits]);
+  });
+  notify(engine, 'paused', 7_050_000);
+  await settle();
+  await clock.advance(5_000);
+  notify(engine, 'buffering', 7_050_000);
+  assert.deepEqual(seen, [['pause', 'paused', false], ['resume', 'playing', true], ['credits.start', 'playing', true]]);
+});
+
+test('a pause reported just after the stop does not undo it once Plex no longer lists the session', async () => {
+  const trailer = { ratingKey: '1', title: 'Trailer', type: 'clip', durationMs: 120_000 };
+  const late = {
+    'the same session': (engine) => notify(engine, 'paused', 119_000),
+    'a new session key': (engine) => notify(engine, 'paused', 119_000, { sessionKey: '8' }),
+    'a webhook': (engine) => engine.handleWebhook({ event: 'media.pause', owner: true, session: session({ media: trailer }), viewOffset: 119_000 }),
+  };
+  for (const [name, report] of Object.entries(late)) {
+    let listed = session({ media: trailer });
+    const { engine, clock, events } = createEngine({ resolveSession: async () => listed });
+    notify(engine, 'playing', 100_000);
+    await settle();
+    await clock.advance(19_000);
+    listed = undefined;
+    notify(engine, 'stopped', 119_000);
+    await clock.advance(40);
+    report(engine);
+    await settle();
+    await clock.advance(10_000);
+    assert.deepEqual(events.map(([type, at]) => [type, at]), [['play', 0], ['stop', 23_000]], name);
+    assert.deepEqual(engine.snapshots(), [], `${name}: forgotten`);
+  }
+});
+
+test('a pause reported after the stop counts when Plex still lists the session', async () => {
+  const { engine, clock, events } = createEngine({ markers: END_CREDITS });
+  notify(engine, 'playing', 6_990_000);
+  await settle();
+  await clock.advance(20_000);
+  notify(engine, 'stopped', 7_010_000);
+  await clock.advance(80);
+  notify(engine, 'paused', 7_010_000);
+  await settle();
+  await clock.advance(60_000);
+  assert.deepEqual(types(events), ['play', 'credits.start', 'pause']);
+});
+
+test('the next item opening paused after autoplay counts as paused', async () => {
+  const { engine, clock, events } = createEngine();
+  notify(engine, 'playing', 7_190_000);
+  await settle();
+  await clock.advance(5_000);
+  notify(engine, 'paused', 0, { ratingKey: '2', sessionKey: '8' });
+  await settle();
+  await clock.advance(1_500);
+  assert.deepEqual(types(events), ['play', 'pause']);
+});
+
+test('a webhook with an old resume point does not move playback that just started from the beginning', async () => {
+  const { engine, clock, events } = createEngine({ markers: END_CREDITS, resolveSession: () => new Promise(() => {}) });
+  notify(engine, 'playing', 0);
+  await clock.advance(80);
+  engine.handleWebhook({ event: 'media.play', owner: true, session: session(), viewOffset: 7_050_000 });
+  await clock.advance(10_000);
+  notify(engine, 'playing', 10_000);
+  await clock.advance(60_000);
+  assert.deepEqual(events, [['play', 80, 80]], 'at once, with no credits and no seek');
+});
+
+test('a player Plex no longer lists has stopped: no hold', async () => {
+  const { engine, clock, events } = createEngine();
+  notify(engine, 'playing', 7_190_000);
+  await settle();
+  await clock.advance(5_000);
+  engine.gone(PLAYER);
+  assert.deepEqual(types(events), ['play', 'stop']);
 });

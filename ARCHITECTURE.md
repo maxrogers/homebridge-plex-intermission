@@ -101,12 +101,19 @@ A pause counts after 1.5 s (adjustable in half-second steps). Shorter pauses, in
 
 Only a stop at the end can be followed by autoplay, so the wait depends on where playback stopped:
 
-- **Near the end** (in or past the first credits, the final 10% of the runtime, or the last 60 s): the stop hold,
-  10 s by default, so the next episode never passes through Nothing Playing. An unknown position or runtime counts as
-  near the end, except for Live TV.
+- **Near the end** (from 15 s before the credits marker, or the last 60 s; without a marker, the final 10% of the
+  runtime): the stop hold, 13 s by default, so the next episode never passes through Nothing Playing. Plex for Apple TV
+  starts it 9.2 to 11.9 s after the last one stops. Movies and trailers have no such countdown and wait 4 s at most,
+  which covers cinema trailers handing off to the movie. An unknown position or runtime counts as near the end, except
+  for Live TV.
 - **Anywhere else:** 0.25 s (or the stop hold, if shorter): long enough for players that stop and resume within
   milliseconds (an iPhone seeking: 2 to 7 ms), short enough that leaving a movie brings the lights up promptly. In
-  three weeks of recorded use, playback never returned sooner than 2.9 s after such a stop.
+  two months of recorded use, 3 of 209 such stops were followed by the same item 0.35 to 0.92 s later (Plex restarting
+  the stream); a longer wait would slow every other stop.
+
+A pause reported just after the stop of the same item is usually late: reports can arrive out of order. The stop hold
+runs on while Plex's session list is read, and only a session that is still listed is paused after all. A player that
+is gone from the list without a stop has ended, with no hold.
 
 ### Session lookup
 
@@ -306,7 +313,7 @@ saved config and says whether changes are unsaved, saved but waiting for a resta
 | Credits offset | 0 s | 0 to 120 s after the marker |
 | Credits re-arm distance | 60 s | 20 to 600 s |
 | Pause debounce | 1.5 s | 0 to 30 s, half-second steps |
-| Stop hold (near the end) | 10 s | 0 to 60 s; other stops count after 0.25 s |
+| Stop hold (episodes, near the end) | 13 s | 0 to 60 s; movies and trailers wait 4 s at most, other stops 0.25 s |
 | Trailers and extras | On | Off: they count for no sensor |
 | Minimum item length | 0 (off) | 0 to 60 min |
 | Safety re-sync | 5 min | 0 (off) to 30 min, only while the stream is down |

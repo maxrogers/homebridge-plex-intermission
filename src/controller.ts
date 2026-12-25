@@ -241,7 +241,8 @@ export class Controller {
       // missed (the connection was down) would otherwise end up as playback that never ends.
       for (const snapshot of this.engine.snapshots()) {
         if (known.has(snapshot.playerId) && !live.has(snapshot.playerId)) {
-          this.engine.gone(snapshot.playerId);
+          // One read can fall between two episodes, so this keeps the stop hold.
+          this.engine.gone(snapshot.playerId, true);
         }
       }
       for (const entry of playing) {

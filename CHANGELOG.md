@@ -5,6 +5,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.6] - 2026-12-25
+
+### Fixed
+
+- A pause reported just after a trailer or movie had stopped undid the stop, so *Media Playing* stayed on with nothing
+  playing until something else played. Plex's session list now decides whether the pause is real.
+- Resuming an item that was opened paused in its credits turned *Media Playing* on for an instant before *Credits
+  Rolling*, which could run both automations. It now goes straight to the credits.
+- Starting a movie from the beginning could begin at its old resume point: the webhook's position, saved before the
+  start, replaced the one Plex had just reported. It also counted as a seek.
+- An item that opened paused straight after another one stayed counted as playing.
+
+### Changed
+
+- *Nothing Playing* turns on sooner after a movie or trailer: 4 seconds after it stops near its end instead of 10, and a
+  quarter of a second when it stops before the credits marker. A player that has left Plex's session list counts as
+  stopped at once.
+- The stop hold for episodes is 13 seconds by default instead of 10. Plex for Apple TV starts the next episode up to 12
+  seconds after the last one, so *Nothing Playing* could turn on for a second in between.
+
 ## [1.1.5] - 2026-12-05
 
 ### Fixed
@@ -188,7 +208,8 @@ First public release.
   Home app.
 - Lost connections to Plex are retried with their reasons logged, with a warning if Plex stays unreachable.
 
-[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.2...v1.1.3

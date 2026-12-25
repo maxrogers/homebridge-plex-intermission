@@ -85,7 +85,7 @@ If you add Plex Pass later, Intermission notices within a day and offers to set 
 Plex Media Server pushes playback updates over a websocket the moment they happen, and with Plex Pass it also posts
 webhooks. Intermission uses whichever arrives first. When something starts playing, it reads where the credits begin
 and sets a timer for that moment, moving it whenever you skip. Short pauses and skip bursts are ignored, so lights
-never flicker. When playback stops near the end, sensors wait a few seconds in case the next episode autoplays. An app
+never flicker. When an episode stops near the end, sensors wait a few seconds in case the next one autoplays. An app
 that is force-quit or loses power never reports a stop; Intermission notices it has left Plex's session list.
 Sensors keep their state through a Homebridge restart until Plex has been read again.
 [ARCHITECTURE.md](ARCHITECTURE.md) has the details and the measurements behind them.

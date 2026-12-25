@@ -53,6 +53,8 @@ interface PlayerRecord {
   observedAt: number;
   /** The position in the latest report, as reported. */
   reportedMs?: number;
+  /** When a notification last gave the position; a webhook's own can be older (see observeWebhook). */
+  notifiedAt?: number;
   /** When the current item was first seen. */
   startedAt: number;
   /** The item before the current one, so a late stop for it is told apart from a stray one. */
@@ -61,6 +63,8 @@ interface PlayerRecord {
   positionKnown: boolean;
   /** Where the credits are: empty when there are none, undefined until markers are known. */
   credits: CreditsRange[] | undefined;
+  /** True when the credits come from Plex's markers, not from the percentage fallback. */
+  creditsMarked: boolean;
   /** True when the latest position report was a jump backwards. */
   jumpedBack: boolean;
   inCredits: boolean;
@@ -73,6 +77,8 @@ interface PlayerRecord {
   stopTimer?: TimerHandle;
   /** The item that stopped, while the stop hold runs. */
   stoppedRatingKey?: string;
+  /** True while a pause reported after the stop is checked against Plex's session list. */
+  checkingPause: boolean;
   /** Retry of a session lookup that found nothing. */
   resolveTimer?: TimerHandle;
   /** While set, the start of a new item waits for its markers, or for a start in the credits to be confirmed (see startItem). */
@@ -83,6 +89,8 @@ interface PlayerRecord {
    */
   provisional: boolean;
 }
+
+type TimerKey = 'creditsTimer' | 'introTimer' | 'pauseTimer' | 'stopTimer' | 'resolveTimer' | 'startTimer';
 
 const ACTIVE = new Set<PlaybackState>(['playing', 'buffering']);
 
@@ -101,9 +109,21 @@ const TIMER_TOLERANCE_MS = 1;
  */
 export const QUICK_STOP_HOLD_MS = 250;
 
-/** A stop within this much of the end, or in the final tenth of the runtime, waits the full stop hold. */
+/** A stop within this much of the end, or in the final tenth of the runtime, is a stop near the end. */
 const END_ZONE_MS = 60_000;
 const END_ZONE_FRACTION = 0.9;
+
+/** With credits markers the end is known better: a stop this long before the credits, or later, is near the end. */
+const CREDITS_RUNUP_MS = 15_000;
+
+/**
+ * Hold for a movie or trailer that stops near its end. Only episodes get an autoplay countdown, which
+ * the full stop hold covers; this covers cinema trailers handing off to the movie.
+ */
+export const MOVIE_STOP_HOLD_MS = 4_000;
+
+/** A webhook this soon after a notification repeats the same change; its own position can be stale. */
+const WEBHOOK_ECHO_MS = 2_000;
 
 /**
  * Plex can briefly leave a new session out of /status/sessions. A lookup that finds nothing is retried
@@ -149,7 +169,8 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     super();
   }
 
-  handleNotification(notification: PlayingNotification): void {
+  /** `confirmed` is set when a pause reported after a stop turned out to be real (see checkLatePause). */
+  handleNotification(notification: PlayingNotification, confirmed = false): void {
     if (this.disposed) {
       return;
     }
@@ -163,6 +184,11 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
       }
       return;
     }
+    const known = this.players.get(notification.clientIdentifier);
+    if (!confirmed && known && notification.state === 'paused' && this.isHeld(known, notification.ratingKey)) {
+      this.checkLatePause(known, notification.sessionKey, () => this.handleNotification(notification, true));
+      return;
+    }
     const player = this.player(notification.clientIdentifier);
     if (notification.state !== player.raw || notification.ratingKey !== player.ratingKey) {
       this.deps.log.debug('%s: Plex reports %s at %s (item %s)', label(player), notification.state, formatTime(notification.viewOffset), notification.ratingKey);
@@ -174,6 +200,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
       player.sessionKey ??= notification.sessionKey;
     }
     this.observe(player, notification.viewOffset, fresh);
+    player.notifiedAt = this.deps.clock.now();
     this.setRaw(player, notification.state);
     if (fresh) {
       this.resolve(player);
@@ -196,22 +223,25 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
         if (fresh) {
           this.resetSession(player, session.media.ratingKey);
         }
-        if (webhook.viewOffset !== undefined) {
-          this.observe(player, webhook.viewOffset, fresh);
-        }
+        this.observeWebhook(player, webhook, fresh);
         this.setRaw(player, 'playing');
         this.useWebhookSession(player, session);
         break;
       }
       case 'media.pause':
         if (player.ratingKey === session.media.ratingKey) {
-          if (webhook.viewOffset !== undefined) {
-            this.observe(player, webhook.viewOffset, false);
+          const pause = () => {
+            this.observeWebhook(player, webhook, false);
+            this.setRaw(player, 'paused');
+            // An app reopened on a paused item: Plex often leaves it out of the session list, and
+            // the webhook already names the player and item.
+            this.useWebhookSession(player, session);
+          };
+          if (this.isHeld(player, session.media.ratingKey)) {
+            this.checkLatePause(player, player.sessionKey ?? '', pause);
+          } else {
+            pause();
           }
-          this.setRaw(player, 'paused');
-          // An app reopened on a paused item: Plex often leaves it out of the session list, and
-          // the webhook already names the player and item.
-          this.useWebhookSession(player, session);
         }
         break;
       case 'media.stop':
@@ -224,16 +254,58 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     }
   }
 
+  /**
+   * Uses a webhook's position, unless a notification reported one moments ago: the webhook repeats
+   * the same change and can carry the resume point saved before it (Start from Beginning).
+   */
+  private observeWebhook(player: PlayerRecord, webhook: WebhookEvent, fresh: boolean): void {
+    const echo = player.notifiedAt !== undefined && this.deps.clock.now() - player.notifiedAt < WEBHOOK_ECHO_MS;
+    if (webhook.viewOffset !== undefined && !echo) {
+      this.observe(player, webhook.viewOffset, fresh);
+    }
+  }
+
+  /** Whether this item has stopped and its stop hold is still running. */
+  private isHeld(player: PlayerRecord, ratingKey: string): boolean {
+    return player.stopTimer !== undefined && player.stoppedRatingKey === ratingKey;
+  }
+
+  /**
+   * A pause reported just after the stop of the same item. Usually it is only late (reports can
+   * arrive out of order) and must not undo the stop, or the sensors would stay on with nothing
+   * playing. It is real when Plex still lists the session; the stop hold runs on meanwhile.
+   */
+  private checkLatePause(player: PlayerRecord, sessionKey: string, apply: () => void): void {
+    if (player.checkingPause) {
+      return;
+    }
+    player.checkingPause = true;
+    const ratingKey = player.stoppedRatingKey;
+    const generation = player.generation;
+    this.deps.resolveSession(player.id, sessionKey).then((session) => {
+      player.checkingPause = false;
+      // Once the hold has ended there is nothing to undo; if it is paused after all, the next report says so.
+      if (this.disposed || generation !== player.generation || player.stopTimer === undefined) {
+        return;
+      }
+      if (session?.media.ratingKey === ratingKey) {
+        apply();
+      } else {
+        this.deps.log.debug('%s: a pause reported after the stop is late; Plex no longer lists the session', label(player));
+      }
+    }, (error: unknown) => {
+      player.checkingPause = false;
+      this.deps.log.debug('%s: could not check a pause reported after the stop (%s); keeping the stop', label(player), describe(error));
+    });
+  }
+
   /** Uses the player and item a webhook named, instead of waiting for (or keeping) a placeholder. */
   private useWebhookSession(player: PlayerRecord, session: SessionInfo): void {
     if (player.ratingKey !== session.media.ratingKey) {
       return;
     }
     if (!player.ready) {
-      if (player.resolveTimer !== undefined) {
-        this.deps.clock.clearTimeout(player.resolveTimer);
-        player.resolveTimer = undefined;
-      }
+      this.clearTimer(player, 'resolveTimer');
       this.resolve(player, session);
     } else if (player.provisional) {
       this.adopt(player, session);
@@ -275,11 +347,13 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
   /**
    * Ends whatever a player is doing, for a player Plex no longer lists. Unlike a `stopped`
    * notification it needs no item, so it also ends a player whose session is still being looked up.
+   * It counts at once, unless it may still be the gap before the next episode (`mayAutoplay`) or a
+   * stop hold is already running.
    */
-  gone(playerId: string): void {
+  gone(playerId: string, mayAutoplay = false): void {
     const player = this.players.get(playerId);
     if (player && !this.disposed) {
-      this.stop(player);
+      this.stop(player, mayAutoplay);
     }
   }
 
@@ -309,10 +383,12 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
         startedAt: this.deps.clock.now(),
         positionKnown: false,
         credits: undefined,
+        creditsMarked: false,
         jumpedBack: false,
         inCredits: false,
         intro: [],
         inIntro: false,
+        checkingPause: false,
         provisional: false,
       };
       this.players.set(id, player);
@@ -339,6 +415,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     }
     player.startedAt = this.deps.clock.now();
     player.reportedMs = undefined;
+    player.notifiedAt = undefined;
     player.ratingKey = ratingKey;
     player.sessionKey = sessionKey;
     player.session = undefined;
@@ -347,6 +424,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     player.provisional = false;
     player.positionKnown = false;
     player.credits = undefined;
+    player.creditsMarked = false;
     player.jumpedBack = false;
     player.inCredits = false;
     player.intro = [];
@@ -395,11 +473,8 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
   /** Replaces a placeholder session with the one a webhook brought, so sensors see the real player and item. */
   private adopt(player: PlayerRecord, session: SessionInfo): void {
     this.deps.log.debug('%s: player and item now known from the webhook', label({ ...player, session }));
-    this.clearCreditsTimer(player);
-    if (player.introTimer !== undefined) {
-      this.deps.clock.clearTimeout(player.introTimer);
-      player.introTimer = undefined;
-    }
+    this.clearTimer(player, 'creditsTimer');
+    this.clearTimer(player, 'introTimer');
     player.generation += 1;
     player.ready = false;
     player.provisional = false;
@@ -425,17 +500,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     }
 
     if (ACTIVE.has(player.raw)) {
-      const duration = session.media.durationMs;
-      const late = duration !== undefined && duration > 0 && player.positionKnown && this.position(player) >= duration * LATE_START_FRACTION;
-      if (late) {
-        player.startTimer = this.deps.clock.setTimeout(() => {
-          player.startTimer = undefined;
-          this.startItem(player, generation, false);
-        }, MARKER_WAIT_MS);
-      } else {
-        // The usual case: playback counts the moment Plex reports it.
-        this.startItem(player, generation, false);
-      }
+      this.begin(player, generation);
     } else if (player.raw === 'paused') {
       this.knownPaused(player, generation);
     }
@@ -452,6 +517,23 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
   }
 
   /**
+   * Playback of a new item: counts the moment Plex reports it, except that a start late in the
+   * item waits (MARKER_WAIT_MS at most) for markers not read yet.
+   */
+  private begin(player: PlayerRecord, generation: number): void {
+    const duration = player.session?.media.durationMs;
+    const late = duration !== undefined && duration > 0 && player.positionKnown && this.position(player) >= duration * LATE_START_FRACTION;
+    if (late && player.credits === undefined) {
+      player.startTimer = this.deps.clock.setTimeout(() => {
+        player.startTimer = undefined;
+        this.startItem(player, generation, false);
+      }, MARKER_WAIT_MS);
+    } else {
+      this.startItem(player, generation, false);
+    }
+  }
+
+  /**
    * Starts a new item once its markers are known (or MARKER_WAIT_MS has passed). A start in the
    * credits waits START_CONFIRM_MS first, then goes straight to the credits, so neither a stale
    * position nor a real resume at the end turns the lights down and up again.
@@ -460,10 +542,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     if (generation !== player.generation || !player.ready || player.ignored) {
       return;
     }
-    if (player.startTimer !== undefined) {
-      this.deps.clock.clearTimeout(player.startTimer);
-      player.startTimer = undefined;
-    }
+    this.clearTimer(player, 'startTimer');
     if (player.raw === 'paused') {
       this.knownPaused(player, generation);
       return;
@@ -480,20 +559,29 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
       }, START_CONFIRM_MS);
       return;
     }
+    this.enterPlaying(player, 'play');
+    this.scheduleMarkers(player);
+  }
+
+  /** Playing from here on. In the credits both are known before either event, so sensors never pass through playing. */
+  private enterPlaying(player: PlayerRecord, type: 'play' | 'resume'): void {
+    const entersCredits = !player.inCredits && player.positionKnown && this.entersCredits(player, this.position(player));
     player.activity = 'playing';
-    player.inCredits = inCredits;
-    this.emitEvent(player, 'play');
-    if (inCredits) {
+    if (entersCredits) {
+      player.inCredits = true;
+    }
+    this.emitEvent(player, type);
+    if (entersCredits) {
       this.emitEvent(player, 'credits.start');
     }
-    this.scheduleMarkers(player);
   }
 
   /** Already paused when it became known (Homebridge restarted, or the app opened on a paused item): a pause once it has lasted the debounce. */
   private knownPaused(player: PlayerRecord, generation: number): void {
     const enter = () => {
       player.pauseTimer = undefined;
-      if (generation === player.generation && player.raw === 'paused' && player.activity === 'idle') {
+      // Not only when idle: the next item after autoplay can open paused, with the last one still counted as playing.
+      if (generation === player.generation && player.raw === 'paused' && player.activity !== 'paused') {
         this.enterPaused(player);
       }
     };
@@ -510,6 +598,16 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     return (player.credits ?? []).find((range) => position >= range.startMs + offset - TIMER_TOLERANCE_MS && position < range.endMs);
   }
 
+  /**
+   * Whether playback at a position outside the credits so far is in them now. A small rewind from a
+   * mid-credits scene back into the end of the credits keeps the scene state.
+   */
+  private entersCredits(player: PlayerRecord, position: number): boolean {
+    const range = this.creditsAt(player, position);
+    const backIntoEnd = player.jumpedBack && range !== undefined && range.endMs !== Infinity && range.endMs - position <= this.settings.rearmDistanceMs;
+    return range !== undefined && !backIntoEnd;
+  }
+
   private applyMarkers(player: PlayerRecord, generation: number, markers: readonly Marker[], credited: boolean): void {
     if (generation !== player.generation) {
       return;
@@ -520,6 +618,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
       .map((marker) => ({ startMs: marker.startMs, endMs: marker.endMs }));
     const range = (r: { startMs: number; endMs: number }) => `${formatTime(r.startMs)}-${r.endMs === Infinity ? 'end' : formatTime(r.endMs)}`;
     const fromMarkers = markers.some((marker) => marker.type === 'credits');
+    player.creditsMarked = fromMarkers && player.credits.length > 0;
     this.deps.log.debug('%s: "%s" credits %s; intros %s', label(player), markTitle(media?.title),
       !credited ? `none (${media?.live ? 'Live TV' : 'this library or media type never gets credits'})`
         : player.credits.length === 0 ? 'none (no marker, and the percentage fallback is off)'
@@ -572,11 +671,9 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
         this.deps.log.debug('%s: pause shorter than the pause debounce (%ss), ignored', label(player), this.settings.pauseDebounceMs / 1000);
       }
       if (player.activity === 'paused') {
-        player.activity = 'playing';
-        this.emitEvent(player, 'resume');
+        this.enterPlaying(player, 'resume');
       } else if (player.activity === 'idle' && player.startTimer === undefined) {
-        player.activity = 'playing';
-        this.emitEvent(player, 'play');
+        this.begin(player, player.generation);
       }
     } else if (raw === 'paused' && player.activity === 'playing' && player.pauseTimer === undefined) {
       const debounce = this.settings.pauseDebounceMs;
@@ -599,7 +696,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     this.emitEvent(player, 'pause');
   }
 
-  private stop(player: PlayerRecord): void {
+  private stop(player: PlayerRecord, mayAutoplay = true): void {
     const position = this.position(player);
     if (player.raw === 'playing') {
       // Freeze the position where playback stopped, so the stop event and a resume compare against it.
@@ -607,23 +704,22 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
       player.observedAt = this.deps.clock.now();
     }
     player.raw = 'stopped';
-    this.clearCreditsTimer(player);
+    this.clearTimer(player, 'creditsTimer');
     for (const key of ['pauseTimer', 'introTimer', 'startTimer'] as const) {
-      if (player[key] !== undefined) {
-        this.deps.clock.clearTimeout(player[key]);
-        player[key] = undefined;
-      }
+      this.clearTimer(player, key);
     }
     if (player.stopTimer !== undefined || player.ratingKey === undefined) {
       return;
     }
-    if (!player.ready || player.ignored || this.settings.stopHoldMs <= 0) {
+    if (!mayAutoplay || !player.ready || player.ignored || this.settings.stopHoldMs <= 0) {
       this.finish(player);
       return;
     }
     player.stoppedRatingKey = player.ratingKey;
     const nearEnd = this.nearEnd(player, position);
-    const hold = nearEnd ? this.settings.stopHoldMs : Math.min(QUICK_STOP_HOLD_MS, this.settings.stopHoldMs);
+    const type = player.session?.media.type;
+    const longest = !nearEnd ? QUICK_STOP_HOLD_MS : type === 'movie' || type === 'clip' ? MOVIE_STOP_HOLD_MS : Infinity;
+    const hold = Math.min(longest, this.settings.stopHoldMs);
     if (nearEnd) {
       this.deps.log.debug('%s: stopped near the end; waiting %ds (stop hold) in case the next item autoplays', label(player), Math.round(hold / 1000));
     } else {
@@ -636,9 +732,9 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
   }
 
   /**
-   * Whether a stop could be followed by autoplay: in or past the credits, in the final tenth of the
-   * runtime, or within a minute of the end. An unknown position or runtime counts as near the end (cinema
-   * trailers hand off to the movie), except for Live TV.
+   * Whether a stop could be followed by another item: in, past or just before the credits, or within
+   * a minute of the end; without credits markers, in the final tenth of the runtime. An unknown
+   * position or runtime counts as near the end, except for Live TV.
    */
   private nearEnd(player: PlayerRecord, position: number): boolean {
     if (!player.positionKnown || player.inCredits) {
@@ -654,7 +750,10 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
       // Live TV never autoplays; anything else without a known runtime is treated as possibly at its end.
       return !media?.live;
     }
-    return position >= duration * END_ZONE_FRACTION || duration - position <= END_ZONE_MS;
+    if (duration - position <= END_ZONE_MS) {
+      return true;
+    }
+    return first && player.creditsMarked ? position >= first.startMs - CREDITS_RUNUP_MS : position >= duration * END_ZONE_FRACTION;
   }
 
   private finish(player: PlayerRecord): void {
@@ -686,10 +785,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
 
   /** Keeps `inIntro` in step with the position, with a timer for the next intro boundary. */
   private scheduleIntro(player: PlayerRecord): void {
-    if (player.introTimer !== undefined) {
-      this.deps.clock.clearTimeout(player.introTimer);
-      player.introTimer = undefined;
-    }
+    this.clearTimer(player, 'introTimer');
     if (!player.ready || player.ignored || !player.positionKnown || player.intro.length === 0) {
       return;
     }
@@ -720,7 +816,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
    * lands within the re-arm distance of the credits it left keeps it.
    */
   private scheduleCredits(player: PlayerRecord): void {
-    this.clearCreditsTimer(player);
+    this.clearTimer(player, 'creditsTimer');
     const ranges = player.credits;
     if (!player.ready || player.ignored || !player.positionKnown || !ranges || ranges.length === 0) {
       return;
@@ -741,9 +837,7 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
         this.emitEvent(player, 'credits.cancel');
       }
     } else if (!player.inCredits && inside && ACTIVE.has(player.raw)) {
-      // A small rewind from a mid-credits scene back into the end of the credits keeps the scene state.
-      const backIntoEnd = player.jumpedBack && inside.endMs !== Infinity && inside.endMs - position <= rearm;
-      if (!backIntoEnd) {
+      if (this.entersCredits(player, position)) {
         player.inCredits = true;
         this.emitEvent(player, 'credits.start');
       }
@@ -784,20 +878,17 @@ export class PlaybackEngine extends EventEmitter<{ event: [EngineEvent] }> {
     this.emit('event', event);
   }
 
-  private clearCreditsTimer(player: PlayerRecord): void {
-    if (player.creditsTimer !== undefined) {
-      this.deps.clock.clearTimeout(player.creditsTimer);
-      player.creditsTimer = undefined;
+  private clearTimer(player: PlayerRecord, key: TimerKey): void {
+    const timer = player[key];
+    if (timer !== undefined) {
+      this.deps.clock.clearTimeout(timer);
+      player[key] = undefined;
     }
   }
 
   private clearTimers(player: PlayerRecord): void {
-    this.clearCreditsTimer(player);
-    for (const key of ['pauseTimer', 'stopTimer', 'introTimer', 'resolveTimer', 'startTimer'] as const) {
-      if (player[key] !== undefined) {
-        this.deps.clock.clearTimeout(player[key]);
-        player[key] = undefined;
-      }
+    for (const key of ['creditsTimer', 'pauseTimer', 'stopTimer', 'introTimer', 'resolveTimer', 'startTimer'] as const) {
+      this.clearTimer(player, key);
     }
   }
 }

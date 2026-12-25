@@ -107,7 +107,7 @@ export const DEFAULT_ENGINE_SETTINGS: Readonly<EngineSettings> = {
   fallbackPercent: null,
   rearmDistanceMs: 60_000,
   pauseDebounceMs: 1_500,
-  stopHoldMs: 10_000,
+  stopHoldMs: 13_000,
   minItemLengthMs: 0,
   seekThresholdMs: 5_000,
 };
