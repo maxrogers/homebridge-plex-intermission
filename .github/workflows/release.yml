@@ -1,12 +1,7 @@
 # Publishes to npm and creates a GitHub release when a version tag (v1.2.3) is pushed.
 #
-# npm sign-in:
-# - Normally trusted publishing (OIDC): no token stored anywhere. Set it up once on npmjs.com:
-#   package Settings, Trusted Publisher, GitHub Actions, repository maxrogers/homebridge-plex-intermission,
-#   workflow release.yml.
-# - npm can't set that up before the package exists, so the very first release uses a short-lived
-#   granular token saved as the repository secret NPM_TOKEN (Read and write, Bypass 2FA). Delete the
-#   secret and the token once trusted publishing is set up.
+# npm sign-in is trusted publishing (OIDC), so no token is stored anywhere. It is set up on npmjs.com:
+# package Settings, Trusted Publisher, GitHub Actions, workflow release.yml.
 name: Release
 on:
   push:
@@ -34,8 +29,6 @@ jobs:
           test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
           test "$(node -p "require('./package.json').private === true")" = "false" || { echo '"private": true is still set in package.json'; exit 1; }
       - name: Publish to npm (skipped if this version is already published)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           v="$(node -p "require('./package.json').version")"
           if npm view "homebridge-plex-intermission@${v}" version >/dev/null 2>&1; then
