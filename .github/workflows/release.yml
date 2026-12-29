@@ -1,17 +1,43 @@
-# Publishes to npm and creates a GitHub release when a version tag (v1.2.3) is pushed.
+# Publishes to npm and creates the tag and GitHub release when `main` has a version not released yet.
+# Raising the version in package.json on `main` is what starts a release; every other push ends at the first job.
 #
 # npm sign-in is trusted publishing (OIDC), so no token is stored anywhere. It is set up on npmjs.com:
 # package Settings, Trusted Publisher, GitHub Actions, workflow release.yml.
 name: Release
 on:
   push:
-    tags: ["v*.*.*"]
+    branches: [main]
 permissions:
-  contents: write
-  id-token: write
+  contents: read
+concurrency: release
 jobs:
-  release:
+  version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a GitHub release of this version
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(jq -r .version package.json)"
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" >/dev/null 2>&1; then
+            echo "$tag is already released"
+          else
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+  release:
+    needs: version
+    if: needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -24,26 +50,17 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-      - name: Check the tag matches package.json and the package is publishable
-        run: |
-          test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
-          test "$(node -p "require('./package.json').private === true")" = "false" || { echo '"private": true is still set in package.json'; exit 1; }
       - name: Publish to npm (skipped if this version is already published)
         run: |
-          v="$(node -p "require('./package.json').version")"
+          v="${TAG#v}"
           if npm view "homebridge-plex-intermission@${v}" version >/dev/null 2>&1; then
             echo "homebridge-plex-intermission ${v} is already on npm; skipping publish"
           else
             npm publish --access public
           fi
-      - name: GitHub release with notes from CHANGELOG.md
+      - name: Tag and GitHub release with notes from CHANGELOG.md
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ || /^\[[^]]+\]: / {f=0} f' CHANGELOG.md > notes.md
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release edit "${GITHUB_REF_NAME}" --notes-file notes.md
-          else
-            gh release create "${GITHUB_REF_NAME}" --title "${GITHUB_REF_NAME}" --notes-file notes.md
-          fi
+          awk -v v="${TAG#v}" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ || /^\[[^]]+\]: / {f=0} f' CHANGELOG.md > notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md

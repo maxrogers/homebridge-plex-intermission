@@ -51,8 +51,8 @@ To try a build in Homebridge, run `npm pack`, then install the `.tgz` from the H
 ### Releases
 
 Move the *Unreleased* notes in `CHANGELOG.md` under the new version, set `version` in `package.json` and
-`package-lock.json`, push to `main`, then push the tag `vx.y.z`. The Release workflow tests it, publishes to npm and
-creates the GitHub release.
+`package-lock.json`, and push to `main`. The Release workflow tests it, publishes to npm, and creates the tag and the
+GitHub release. It does this for every version on `main` that has no release yet.
 
 ### Pull requests
 
