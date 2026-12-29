@@ -48,7 +48,11 @@ To try a build in Homebridge, run `npm pack`, then install the `.tgz` from the H
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains the design and the measurements behind it.
 
-Releases are made from tags; see [docs/releasing.md](docs/releasing.md).
+### Releases
+
+Move the *Unreleased* notes in `CHANGELOG.md` under the new version, set `version` in `package.json` and
+`package-lock.json`, push to `main`, then push the tag `vx.y.z`. The Release workflow tests it, publishes to npm and
+creates the GitHub release.
 
 ### Pull requests
 

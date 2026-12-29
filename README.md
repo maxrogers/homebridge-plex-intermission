@@ -5,6 +5,7 @@
 <p align="center">Apple Home sensors for every moment of Plex playback, timed to the credits.<br>Lights down when the movie starts, up when the credits roll.</p>
 
 <p align="center">
+  <a href="https://github.com/homebridge/plugins/wiki/Certified-by-Homebridge"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/homebridge/plugins/latest/assets/badges/homebridge-plex-intermission.json&amp;style=flat" alt="Certified by Homebridge"></a>
   <a href="https://www.npmjs.com/package/homebridge-plex-intermission"><img src="https://img.shields.io/npm/v/homebridge-plex-intermission" alt="npm"></a>
   <a href="https://github.com/maxrogers/homebridge-plex-intermission/actions/workflows/ci.yml"><img src="https://github.com/maxrogers/homebridge-plex-intermission/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
