@@ -5,6 +5,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.7] - 2026-12-28
+
+No changes to the plugin itself.
+
+### Changed
+
+- The README shows the Certified by Homebridge badge.
+- Releases are published to npm with trusted publishing only.
+
 ## [1.1.6] - 2026-12-25
 
 ### Fixed
@@ -208,7 +217,8 @@ First public release.
   Home app.
 - Lost connections to Plex are retried with their reasons logged, with a warning if Plex stays unreachable.
 
-[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.6...HEAD
+[Unreleased]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.7...HEAD
+[1.1.7]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.6...v1.1.7
 [1.1.6]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/maxrogers/homebridge-plex-intermission/compare/v1.1.3...v1.1.4
